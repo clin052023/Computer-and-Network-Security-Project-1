@@ -10,3 +10,6 @@ database_files/*.db-wal
 # Uploaded and downloaded test files
 server_uploaded_files/*
 downloaded_files/*
+
+# MacOS automatically generates this
+.DS_Store
