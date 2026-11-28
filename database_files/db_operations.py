@@ -487,7 +487,7 @@ def download_file(conn, username, file_uuid):
     conn.commit()
 
     print(f"\nDOWNLOAD FILE:\nFile downloaded successfully to \'{download_path}\'")
-    return True
+    return download_path
 
 
 # ----------------------- # //////////////////////////////////////////////////////////////////////////

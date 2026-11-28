@@ -16,7 +16,8 @@
 
 # Download FastAPI and Uvicorn
 
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, UploadFile, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import FileResponse
 from pathlib import Path
 import tempfile
@@ -27,6 +28,7 @@ import sqlite3
 from database_files import get_connection, db_operations
 from contextlib import asynccontextmanager
 import validation
+import authentication
 
 # Project folders
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -50,9 +52,48 @@ async def lifespan(app: FastAPI):
 # Create the FastAPI app
 app = FastAPI(lifespan=lifespan)
 
+# Extract the bearer token from incoming requests
+security = HTTPBearer()
+
+
+# Verify the user's login token
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security)
+):
+    token = credentials.credentials
+
+    # Verify the token and retrieve the username
+    username = authentication.verify_access_token(token)
+
+    if username is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    # Confirm the user account still exists
+    conn = get_connection()
+
+    try:
+        user_exists = db_operations.check_user_exists(conn, username)
+    finally:
+        conn.close()
+
+    if not user_exists:
+        raise HTTPException(
+            status_code=401,
+            detail="User account no longer exists."
+        )
+
+    return username
+
 # Upload a file to the server
 @app.post("/upload/")
-async def upload_file(username: str, file: UploadFile):
+async def upload_file(
+    file: UploadFile,
+    username: str = Depends(get_current_user)
+):
     if not file.filename:
         raise HTTPException(status_code=400, detail="No filename provided.")
 
@@ -122,7 +163,10 @@ async def upload_file(username: str, file: UploadFile):
 
 # Download a file from the server
 @app.get("/download/{file_uuid}")
-def download_file(file_uuid: str, username: str):
+def download_file(
+    file_uuid: str,
+    username: str = Depends(get_current_user)
+):
     conn = get_connection()
 
     # Use the existing database function to check access,
@@ -134,11 +178,11 @@ def download_file(file_uuid: str, username: str):
     finally:
         conn.close()
 
-    if download_path is None or not download_path.is_file():
+    if not download_path or not Path(download_path).is_file():
         raise HTTPException(
             status_code=404,
             detail="Download failed. File not found or access denied."
-        )
+    )
 
     # Get the original filename from the database for the HTTP response
     conn = get_connection()
@@ -165,3 +209,168 @@ def download_file(file_uuid: str, username: str):
         filename=filename,
         media_type="application/octet-stream"
     )
+
+
+# Create a new user account
+@app.post("/register/")
+def register_user(username: str, password: str):
+
+    conn = get_connection()
+
+    try:
+        # Hash the password before storing it
+        hashed_password = authentication.hash_password(password)
+
+        # Create the account in the database
+        user_uid = db_operations.create_user_account(
+            conn, username, hashed_password
+        )
+
+        if user_uid is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Username already exists."
+            )
+
+        return {
+            "message": "Account created successfully",
+            "username": username
+        }
+
+    finally:
+        conn.close()
+
+
+# Log in to an existing user account
+@app.post("/login/")
+def login_user(username: str, password: str):
+
+    conn = get_connection()
+
+    try:
+        # Look up the user's stored password hash
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT password_hash FROM Users WHERE username = ?",
+            (username,)
+        )
+        user = cursor.fetchone()
+
+        # Check whether the username exists
+        if user is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid username or password."
+            )
+
+        # Verify the submitted password
+        password_matches = authentication.verify_password(
+            password, user["password_hash"]
+        )
+
+        if not password_matches:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid username or password."
+            )
+
+        # Generate a JWT after successful login
+        access_token = authentication.create_access_token(username)
+
+        return {
+            "message": "Login successful",
+            "username": username,
+            "access_token": access_token,
+            "token_type": "bearer"
+        }
+
+    finally:
+        conn.close()
+
+
+
+
+
+
+# Delete an existing user account
+@app.delete("/users/me/")
+def delete_user(username: str = Depends(get_current_user)):
+    conn = get_connection()
+
+    try:
+        deleted = db_operations.delete_user_account(
+            conn, username
+        )
+
+        if not deleted:
+            raise HTTPException(
+                status_code=404,
+                detail="User does not exist."
+            )
+
+        return {
+            "message": "Account deleted successfully"
+        }
+
+    finally:
+        conn.close()
+
+# Change an existing user's password
+
+# Change an existing user's password
+@app.put("/users/me/password/")
+def change_password(
+    current_password: str,
+    new_password: str,
+    username: str = Depends(get_current_user)
+):
+
+    conn = get_connection()
+
+    try:
+        cursor = conn.cursor()
+
+        # Retrieve the user's current password hash
+        cursor.execute(
+            "SELECT password_hash FROM Users WHERE username = ?",
+            (username,)
+        )
+        user = cursor.fetchone()
+
+        if user is None:
+            raise HTTPException(
+                status_code=404,
+                detail="User does not exist."
+            )
+
+        # Verify the current password
+        password_matches = authentication.verify_password(
+            current_password, user["password_hash"]
+        )
+
+        if not password_matches:
+            raise HTTPException(
+                status_code=401,
+                detail="Current password is incorrect."
+            )
+
+        # Hash the new password before storing it
+        hashed_password = authentication.hash_password(new_password)
+
+        # Update the password in the database
+        updated = db_operations.update_user_password(
+            conn, username, hashed_password
+        )
+
+        if not updated:
+            raise HTTPException(
+                status_code=404,
+                detail="Password update failed."
+            )
+
+        return {
+            "message": "Password updated successfully"
+        }
+
+    finally:
+        conn.close()
