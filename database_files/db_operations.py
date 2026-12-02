@@ -327,85 +327,131 @@ def upload_file(conn, username, path, original_name=None):
 
 # Function to delete a file from the database.
 
-def delete_file(conn, file_uuid, file_name):
+def check_file_owner_access(conn, file_uuid, username):
+    """Return whether username owns the specified file."""
+    cursor = conn.cursor()
+    cursor.execute(
+        '''
+        SELECT 1
+        FROM File_Metadata fm
+        INNER JOIN Users u ON u.uid = fm.owner_uid
+        WHERE fm.uuid = ? AND u.username = ?
+        ''',
+        (file_uuid, username)
+    )
+    return cursor.fetchone() is not None
+
+
+def delete_file(conn, file_uuid, username):
+    owner_uid = check_user_exists(conn, username)
+    if owner_uid is None:
+        return False
 
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM File_Metadata WHERE uuid = ?", (file_uuid,))
-
-    # Rowcount tracks the amount of rows modified in THIS function call.
-    # If a file is deleted, the number should be 1.
-
-    if(cursor.rowcount > 0):
-        conn.commit()
-        print(f"\nDELETE FILE:\nFile \'{file_name}\' has been successfully deleted.")
-        return True
-    else:
-        print(f"\nDELETE FILE:\nFile \'{file_name}\' does not exist.")
+    cursor.execute(
+        "SELECT location_path FROM File_Metadata WHERE uuid = ? AND owner_uid = ?",
+        (file_uuid, owner_uid)
+    )
+    file_row = cursor.fetchone()
+    if file_row is None:
         return False
+
+    stored_path = Path(file_row["location_path"])
+    storage_root = UPLOAD_DIR.resolve()
+    resolved_path = stored_path.resolve()
+    if resolved_path.parent != storage_root:
+        raise ValueError("File location is outside the server upload directory.")
+
+    cursor.execute(
+        "DELETE FROM File_Metadata WHERE uuid = ? AND owner_uid = ?",
+        (file_uuid, owner_uid)
+    )
+    if cursor.rowcount != 1:
+        conn.rollback()
+        return False
+
+    conn.commit()
+    stored_path.unlink(missing_ok=True)
+    print(f"\nDELETE FILE:\nFile \'{file_uuid}\' has been successfully deleted.")
+    return True
 
 
 # Function to give permissions to give another user download access to a file.
 # Needs to check if user and file exists first.
 
-def share_file(conn, file_uuid, target_username):
+def share_file(conn, owner_username, file_uuid, target_username):
+    owner_uid = check_user_exists(conn, owner_username)
+    if owner_uid is None:
+        return False
 
-    uid = check_user_exists(conn, target_username)
-    if not uid:
+    target_uid = check_user_exists(conn, target_username)
+    if target_uid is None:
         print(f"\nSHARING FILE:\nUser \'{target_username}\' does not exist.")
-        return
-
-    file = check_file_exists(conn, file_uuid)
-    if not file:
-        print(f"\nSHARING FILE:\nFile \'{file_uuid}\' does not exist in the database.")
-        return
+        return False
 
     cursor = conn.cursor()
 
     try:
-
         cursor.execute(
-            "INSERT INTO File_Users_Shared_To (file_uuid, shared_user_uid) VALUES(?, ?)", 
-            (file, uid)
+            '''
+            INSERT INTO File_Users_Shared_To (file_uuid, shared_user_uid)
+            SELECT ?, ?
+            WHERE EXISTS (
+                SELECT 1 FROM File_Metadata
+                WHERE uuid = ? AND owner_uid = ?
+            )
+            ''',
+            (file_uuid, target_uid, file_uuid, owner_uid)
         )
+        if cursor.rowcount != 1:
+            conn.rollback()
+            return False
+
         conn.commit()
         print(f"\nSHARING FILE:\nFile \'{file_uuid}\' has been shared to user \'{target_username}\'.")
         return True
-    
     except sqlite3.IntegrityError:
-        print(f"\nSHARING FILE:\nFile \'{file_uuid}\' has already been shared with user \'{target_username}\'.")
-        return False
+        conn.rollback()
+        cursor.execute(
+            "SELECT 1 FROM File_Users_Shared_To WHERE file_uuid = ? AND shared_user_uid = ?",
+            (file_uuid, target_uid)
+        )
+        if cursor.fetchone() is not None:
+            print(f"\nSHARING FILE:\nFile \'{file_uuid}\' has already been shared with user \'{target_username}\'.")
+            return False
+        raise
     
 
 # Function to take away download permissions from another user.
 # Must check if the file exists first, because it may have been deleted earlier.
 
-def unshare_file_user(conn, file_uuid, target_username):
+def unshare_file_user(conn, owner_username, file_uuid, target_username):
+    owner_uid = check_user_exists(conn, owner_username)
+    target_uid = check_user_exists(conn, target_username)
+    if owner_uid is None or target_uid is None:
+        return False
 
     cursor = conn.cursor()
 
-    if not check_file_exists(conn, file_uuid):
-        print(f"\nUNSHARING FILE:\nFile {file_uuid} does not exist.")
-        return False
-
-    target_uid = check_user_exists(conn, target_username)
-    
-    if not target_uid:
-        print(f"UNSHARING FILE:\nUser \'{target_username}\' does not exist.")
-        return False
-
     cursor.execute(
-        "DELETE FROM File_Users_Shared_To WHERE file_uuid = ? AND shared_user_uid = ?", 
-        (file_uuid, target_uid)
+        '''
+        DELETE FROM File_Users_Shared_To
+        WHERE file_uuid = ?
+          AND shared_user_uid = ?
+          AND EXISTS (
+              SELECT 1 FROM File_Metadata
+              WHERE uuid = ? AND owner_uid = ?
+          )
+        ''',
+        (file_uuid, target_uid, file_uuid, owner_uid)
     )
 
-    # Rowcount tracks the amount of rows modified in THIS function call.
-    # If a file is deleted, the number should be 1.
-
-    if (cursor.rowcount > 0):
+    if cursor.rowcount > 0:
         conn.commit()
         print(f"\nUNSHARING FILE:\nFile \'{file_uuid}\' has been unshared with user \'{target_username}\'.")
         return True
     else:
+        conn.rollback()
         print(f"\nUNSHARING FILE:\nFile \'{file_uuid}\' is not currently shared with user \'{target_username}\'.")
         return False
 
@@ -464,6 +510,8 @@ def download_file(conn, username, file_uuid):
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM File_Metadata WHERE uuid = ?", (file_uuid,))
     file_row = cursor.fetchone()
+    if file_row is None:
+        return False
 
     path_downloaded_from = Path(file_row["location_path"])
     if not path_downloaded_from.exists():

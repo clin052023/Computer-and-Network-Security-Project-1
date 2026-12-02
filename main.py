@@ -19,6 +19,7 @@
 from fastapi import FastAPI, HTTPException, UploadFile, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from pathlib import Path
 import tempfile
 import sqlite3 
@@ -52,8 +53,13 @@ async def lifespan(app: FastAPI):
 # Create the FastAPI app
 app = FastAPI(lifespan=lifespan)
 
+
 # Extract the bearer token from incoming requests
 security = HTTPBearer()
+
+
+class ShareFileRequest(BaseModel):
+    target_username: str
 
 
 # Verify the user's login token
@@ -210,6 +216,104 @@ def download_file(
         media_type="application/octet-stream"
     )
 
+# Grant a registered user permission to download an owned file
+@app.post("/files/{file_uuid}/shares", status_code=201)
+def share_file(
+    file_uuid: str,
+    request: ShareFileRequest,
+    username: str = Depends(get_current_user)
+):
+    conn = get_connection()
+    try:
+        if not db_operations.check_file_exists(conn, file_uuid):
+            raise HTTPException(status_code=404, detail="File not found.")
+
+        if not db_operations.check_file_owner_access(conn, file_uuid, username):
+            raise HTTPException(
+                status_code=403,
+                detail="Only the file owner can change sharing permissions."
+            )
+
+        if db_operations.check_user_exists(conn, request.target_username) is None:
+            raise HTTPException(status_code=404, detail="Target user not found.")
+
+        if not db_operations.share_file(
+            conn, username, file_uuid, request.target_username
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="File is already shared with this user."
+            )
+
+        return {
+            "message": "File shared successfully",
+            "file_uuid": file_uuid,
+            "shared_with": request.target_username
+        }
+    finally:
+        conn.close()
+
+# Revoke a user's permission to download an owned file
+@app.delete("/files/{file_uuid}/shares")
+def unshare_file(
+    file_uuid: str,
+    request: ShareFileRequest,
+    username: str = Depends(get_current_user)
+):
+    conn = get_connection()
+    try:
+        if not db_operations.check_file_exists(conn, file_uuid):
+            raise HTTPException(status_code=404, detail="File not found.")
+
+        if not db_operations.check_file_owner_access(conn, file_uuid, username):
+            raise HTTPException(
+                status_code=403,
+                detail="Only the file owner can change sharing permissions."
+            )
+
+        if db_operations.check_user_exists(conn, request.target_username) is None:
+            raise HTTPException(status_code=404, detail="Target user not found.")
+
+        if not db_operations.unshare_file_user(
+            conn, username, file_uuid, request.target_username
+        ):
+            raise HTTPException(
+                status_code=404,
+                detail="This user does not have access to the file."
+            )
+
+        return {
+            "message": "File access revoked",
+            "file_uuid": file_uuid,
+            "unshared_from": request.target_username
+        }
+    finally:
+        conn.close()
+
+
+# Delete a file - shared users can download it but only the owner can delete it
+@app.delete("/files/{file_uuid}")
+def delete_file(
+    file_uuid: str,
+    username: str = Depends(get_current_user)
+):
+    conn = get_connection()
+    try:
+        if not db_operations.check_file_exists(conn, file_uuid):
+            raise HTTPException(status_code=404, detail="File not found.")
+
+        if not db_operations.check_file_owner_access(conn, file_uuid, username):
+            raise HTTPException(
+                status_code=403,
+                detail="Only the file owner can delete this file."
+            )
+
+        if not db_operations.delete_file(conn, file_uuid, username):
+            raise HTTPException(status_code=404, detail="File not found.")
+
+        return {"message": "File deleted successfully", "file_uuid": file_uuid}
+    finally:
+        conn.close()
 
 # Create a new user account
 @app.post("/register/")
