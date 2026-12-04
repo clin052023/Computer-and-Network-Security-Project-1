@@ -1,3 +1,13 @@
+'''
+ -------------------------------
+|         validation.py         |
+|              ---              |
+|        File Validation        |
+ -------------------------------
+
+Helper file to verify file types and sizes before uploading to the database.
+'''
+
 from pathlib import Path
 
 

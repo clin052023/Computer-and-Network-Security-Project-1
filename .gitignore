@@ -13,3 +13,7 @@ downloaded_files/*
 
 # MacOS automatically generates this
 .DS_Store
+
+# Generated SSL certificates
+cert.pem
+key.pem

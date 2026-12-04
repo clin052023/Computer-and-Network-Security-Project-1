@@ -1,3 +1,13 @@
+'''
+ -----------------------------------
+|         authentication.py         |
+|               ---                 |
+|       Account Verification        |
+ -----------------------------------
+
+Helper file to verify password hashes and access tokens.
+'''
+
 from pwdlib import PasswordHash
 import os
 import jwt

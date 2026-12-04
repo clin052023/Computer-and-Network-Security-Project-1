@@ -1,3 +1,13 @@
+'''
+ -----------------------------------
+|       test_file_sharing.py        |
+|               ---                 |
+|         Unit Test Cases           |
+ -----------------------------------
+
+Unit test cases for file sharing to run separately from the main application.
+'''
+
 import sqlite3
 import tempfile
 import unittest

@@ -9,7 +9,7 @@
 
  - Uploaded files are stored on the server's end.
  - Clients need to make requests to interact with the server through HTTP.
-    - Add encryption later !
+    - With TLS for HTTPS connection (SSL Python module).
  - Clients store downloaded files in a folder on their own device.
 
 '''
@@ -22,12 +22,13 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from pathlib import Path
 import tempfile
-import sqlite3 
+import uvicorn
 
 # Importing local files
 
 from database_files import get_connection, db_operations
 from contextlib import asynccontextmanager
+from certs import make_certificate, get_LAN_IP
 import validation
 import authentication
 
@@ -35,6 +36,8 @@ import authentication
 PROJECT_ROOT = Path(__file__).resolve().parent
 DOWNLOAD_DIR = PROJECT_ROOT / "downloaded_files"
 MAX_FILE_SIZE = 100 * 1024 * 1024  # 100 MiB
+
+# ------------------------------------------------------------------ #
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -93,6 +96,7 @@ def get_current_user(
         )
 
     return username
+
 
 # Upload a file to the server
 @app.post("/upload/")
@@ -216,6 +220,7 @@ def download_file(
         media_type="application/octet-stream"
     )
 
+
 # Grant a registered user permission to download an owned file
 @app.post("/files/{file_uuid}/shares", status_code=201)
 def share_file(
@@ -252,6 +257,7 @@ def share_file(
         }
     finally:
         conn.close()
+
 
 # Revoke a user's permission to download an owned file
 @app.delete("/files/{file_uuid}/shares")
@@ -314,6 +320,7 @@ def delete_file(
         return {"message": "File deleted successfully", "file_uuid": file_uuid}
     finally:
         conn.close()
+
 
 # Create a new user account
 @app.post("/register/")
@@ -392,10 +399,6 @@ def login_user(username: str, password: str):
         conn.close()
 
 
-
-
-
-
 # Delete an existing user account
 @app.delete("/users/me/")
 def delete_user(username: str = Depends(get_current_user)):
@@ -419,7 +422,6 @@ def delete_user(username: str = Depends(get_current_user)):
     finally:
         conn.close()
 
-# Change an existing user's password
 
 # Change an existing user's password
 @app.put("/users/me/password/")
@@ -478,3 +480,18 @@ def change_password(
 
     finally:
         conn.close()
+
+# ------------------------------------------------------------------ #
+
+if __name__ == "__main__":
+
+    cert_path, key_path = make_certificate()
+    print(f"Broker running at https://{get_LAN_IP()}:8443")
+
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=8443,
+        ssl_certfile=cert_path,
+        ssl_keyfile=key_path
+    )
